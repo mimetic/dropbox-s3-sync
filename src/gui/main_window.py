@@ -1,0 +1,276 @@
+"""
+Main Window for Dropbox to S3 Sync Application
+Provides the primary GUI interface for configuring and running sync operations.
+
+Version: 01.00
+"""
+
+import tkinter as tk
+from tkinter import ttk, messagebox, scrolledtext
+import threading
+from typing import Optional
+
+from config.config_manager import ConfigManager
+from sync.rclone_manager import RcloneManager
+
+
+class MainWindow:
+    """Main application window with sync configuration and controls."""
+    
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.config = ConfigManager()
+        self.rclone = RcloneManager(self.config)
+        
+        self.setup_window()
+        self.create_widgets()
+        self.load_config_values()
+        
+    def setup_window(self):
+        """Configure the main window properties."""
+        self.root.title("Dropbox to S3 Sync - Version 01.00")
+        self.root.geometry("800x700")
+        self.root.resizable(True, True)
+        
+        # Configure grid weights for resizing
+        self.root.grid_rowconfigure(0, weight=1)
+        self.root.grid_columnconfigure(0, weight=1)
+        
+    def create_widgets(self):
+        """Create and arrange all GUI widgets."""
+        # Main container
+        main_frame = ttk.Frame(self.root, padding="10")
+        main_frame.grid(row=0, column=0, sticky=(tk.W, tk.E, tk.N, tk.S))
+        main_frame.grid_rowconfigure(4, weight=1)  # Log area expands
+        main_frame.grid_columnconfigure(0, weight=1)
+        
+        # Dropbox configuration section
+        self.create_dropbox_section(main_frame, 0)
+        
+        # S3/Glacier configuration section
+        self.create_s3_section(main_frame, 1)
+        
+        # Sync options section
+        self.create_sync_options(main_frame, 2)
+        
+        # Control buttons
+        self.create_control_buttons(main_frame, 3)
+        
+        # Log/output area
+        self.create_log_area(main_frame, 4)
+        
+    def create_dropbox_section(self, parent, row):
+        """Create Dropbox configuration section."""
+        frame = ttk.LabelFrame(parent, text="Dropbox Configuration", padding="10")
+        frame.grid(row=row, column=0, sticky=(tk.W, tk.E), pady=(0, 10))
+        frame.grid_columnconfigure(1, weight=1)
+        
+        ttk.Label(frame, text="Remote Name:").grid(row=0, column=0, sticky=tk.W, padx=(0, 10))
+        self.dropbox_remote_var = tk.StringVar(value="dropbox")
+        ttk.Entry(frame, textvariable=self.dropbox_remote_var).grid(row=0, column=1, sticky=(tk.W, tk.E))
+        
+        ttk.Button(frame, text="Test Dropbox Connection", 
+                  command=self.test_dropbox_connection).grid(row=0, column=2, padx=(10, 0))
+        
+    def create_s3_section(self, parent, row):
+        """Create S3/Glacier configuration section."""
+        frame = ttk.LabelFrame(parent, text="S3/Glacier Configuration", padding="10")
+        frame.grid(row=row, column=0, sticky=(tk.W, tk.E), pady=(0, 10))
+        frame.grid_columnconfigure(1, weight=1)
+        
+        # Destination type selection
+        ttk.Label(frame, text="Destination:").grid(row=0, column=0, sticky=tk.W, padx=(0, 10))
+        self.dest_type_var = tk.StringVar(value="s3")
+        dest_frame = ttk.Frame(frame)
+        dest_frame.grid(row=0, column=1, sticky=(tk.W, tk.E))
+        ttk.Radiobutton(dest_frame, text="S3", variable=self.dest_type_var, 
+                       value="s3", command=self.on_dest_type_change).pack(side=tk.LEFT)
+        ttk.Radiobutton(dest_frame, text="Glacier", variable=self.dest_type_var, 
+                       value="glacier", command=self.on_dest_type_change).pack(side=tk.LEFT, padx=(20, 0))
+        
+        # S3 specific fields
+        self.s3_frame = ttk.Frame(frame)
+        self.s3_frame.grid(row=1, column=0, columnspan=3, sticky=(tk.W, tk.E), pady=(10, 0))
+        self.s3_frame.grid_columnconfigure(1, weight=1)
+        
+        ttk.Label(self.s3_frame, text="S3 Remote:").grid(row=0, column=0, sticky=tk.W, padx=(0, 10))
+        self.s3_remote_var = tk.StringVar(value="s3")
+        ttk.Entry(self.s3_frame, textvariable=self.s3_remote_var).grid(row=0, column=1, sticky=(tk.W, tk.E))
+        
+        ttk.Label(self.s3_frame, text="Bucket:").grid(row=1, column=0, sticky=tk.W, padx=(0, 10), pady=(5, 0))
+        self.s3_bucket_var = tk.StringVar()
+        ttk.Entry(self.s3_frame, textvariable=self.s3_bucket_var).grid(row=1, column=1, sticky=(tk.W, tk.E), pady=(5, 0))
+        
+        ttk.Label(self.s3_frame, text="Storage Class:").grid(row=2, column=0, sticky=tk.W, padx=(0, 10), pady=(5, 0))
+        self.storage_class_var = tk.StringVar(value="STANDARD")
+        storage_combo = ttk.Combobox(self.s3_frame, textvariable=self.storage_class_var, 
+                                    values=["STANDARD", "STANDARD_IA", "GLACIER", "DEEP_ARCHIVE"])
+        storage_combo.grid(row=2, column=1, sticky=(tk.W, tk.E), pady=(5, 0))
+        
+        ttk.Button(self.s3_frame, text="Test S3 Connection", 
+                  command=self.test_s3_connection).grid(row=0, column=2, rowspan=3, padx=(10, 0))
+        
+    def create_sync_options(self, parent, row):
+        """Create sync options section."""
+        frame = ttk.LabelFrame(parent, text="Sync Options", padding="10")
+        frame.grid(row=row, column=0, sticky=(tk.W, tk.E), pady=(0, 10))
+        
+        options_frame = ttk.Frame(frame)
+        options_frame.pack(fill=tk.X)
+        
+        self.dry_run_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(options_frame, text="Dry Run (test mode)", 
+                       variable=self.dry_run_var).pack(side=tk.LEFT)
+        
+        self.delete_dest_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(options_frame, text="Delete files not in source", 
+                       variable=self.delete_dest_var).pack(side=tk.LEFT, padx=(20, 0))
+        
+    def create_control_buttons(self, parent, row):
+        """Create control buttons section."""
+        frame = ttk.Frame(parent)
+        frame.grid(row=row, column=0, sticky=(tk.W, tk.E), pady=(0, 10))
+        
+        self.sync_button = ttk.Button(frame, text="Start Sync", command=self.start_sync)
+        self.sync_button.pack(side=tk.LEFT)
+        
+        ttk.Button(frame, text="Save Configuration", 
+                  command=self.save_configuration).pack(side=tk.LEFT, padx=(10, 0))
+        
+        ttk.Button(frame, text="Load Configuration", 
+                  command=self.load_configuration).pack(side=tk.LEFT, padx=(10, 0))
+        
+    def create_log_area(self, parent, row):
+        """Create log/output area."""
+        frame = ttk.LabelFrame(parent, text="Output Log", padding="5")
+        frame.grid(row=row, column=0, sticky=(tk.W, tk.E, tk.N, tk.S), pady=(0, 0))
+        frame.grid_rowconfigure(0, weight=1)
+        frame.grid_columnconfigure(0, weight=1)
+        
+        self.log_text = scrolledtext.ScrolledText(frame, height=15, state=tk.DISABLED)
+        self.log_text.grid(row=0, column=0, sticky=(tk.W, tk.E, tk.N, tk.S))
+        
+    def on_dest_type_change(self):
+        """Handle destination type change."""
+        if self.dest_type_var.get() == "s3":
+            self.s3_frame.grid()
+        else:
+            self.s3_frame.grid_remove()
+            
+    def test_dropbox_connection(self):
+        """Test Dropbox connection."""
+        self.log_message("Testing Dropbox connection...")
+        # Implementation will be in rclone_manager
+        success = self.rclone.test_dropbox_connection(self.dropbox_remote_var.get())
+        if success:
+            self.log_message("✓ Dropbox connection successful")
+            messagebox.showinfo("Success", "Dropbox connection successful!")
+        else:
+            self.log_message("✗ Dropbox connection failed")
+            messagebox.showerror("Error", "Dropbox connection failed. Check your rclone configuration.")
+            
+    def test_s3_connection(self):
+        """Test S3 connection."""
+        self.log_message("Testing S3 connection...")
+        success = self.rclone.test_s3_connection(self.s3_remote_var.get(), self.s3_bucket_var.get())
+        if success:
+            self.log_message("✓ S3 connection successful")
+            messagebox.showinfo("Success", "S3 connection successful!")
+        else:
+            self.log_message("✗ S3 connection failed")
+            messagebox.showerror("Error", "S3 connection failed. Check your rclone configuration.")
+            
+    def start_sync(self):
+        """Start the sync operation in a separate thread."""
+        if not self.validate_config():
+            return
+            
+        self.sync_button.config(state=tk.DISABLED, text="Syncing...")
+        self.log_message("Starting sync operation...")
+        
+        # Run sync in separate thread to prevent GUI freezing
+        sync_thread = threading.Thread(target=self.run_sync)
+        sync_thread.daemon = True
+        sync_thread.start()
+        
+    def run_sync(self):
+        """Execute the sync operation."""
+        try:
+            source = f"{self.dropbox_remote_var.get()}:"
+            dest = f"{self.s3_remote_var.get()}:{self.s3_bucket_var.get()}"
+            
+            success = self.rclone.sync(
+                source=source,
+                destination=dest,
+                dry_run=self.dry_run_var.get(),
+                delete=self.delete_dest_var.get(),
+                callback=self.log_message
+            )
+            
+            if success:
+                self.root.after(0, lambda: self.log_message("✓ Sync completed successfully"))
+                self.root.after(0, lambda: messagebox.showinfo("Success", "Sync completed successfully!"))
+            else:
+                self.root.after(0, lambda: self.log_message("✗ Sync failed"))
+                self.root.after(0, lambda: messagebox.showerror("Error", "Sync operation failed."))
+                
+        finally:
+            self.root.after(0, lambda: self.sync_button.config(state=tk.NORMAL, text="Start Sync"))
+            
+    def validate_config(self):
+        """Validate current configuration."""
+        if not self.dropbox_remote_var.get().strip():
+            messagebox.showerror("Error", "Dropbox remote name is required")
+            return False
+            
+        if not self.s3_remote_var.get().strip():
+            messagebox.showerror("Error", "S3 remote name is required")
+            return False
+            
+        if not self.s3_bucket_var.get().strip():
+            messagebox.showerror("Error", "S3 bucket name is required")
+            return False
+            
+        return True
+        
+    def save_configuration(self):
+        """Save current configuration to file."""
+        self.config.set("dropbox.remote_name", self.dropbox_remote_var.get())
+        self.config.set("s3.remote_name", self.s3_remote_var.get())
+        self.config.set("s3.bucket", self.s3_bucket_var.get())
+        self.config.set("s3.storage_class", self.storage_class_var.get())
+        self.config.set("sync.dry_run", self.dry_run_var.get())
+        self.config.set("sync.delete_destination", self.delete_dest_var.get())
+        
+        self.config.save_config()
+        self.log_message("Configuration saved")
+        messagebox.showinfo("Success", "Configuration saved successfully!")
+        
+    def load_configuration(self):
+        """Load configuration from file."""
+        self.load_config_values()
+        self.log_message("Configuration loaded")
+        messagebox.showinfo("Success", "Configuration loaded successfully!")
+        
+    def load_config_values(self):
+        """Load configuration values into GUI elements."""
+        self.dropbox_remote_var.set(self.config.get("dropbox.remote_name", "dropbox"))
+        self.s3_remote_var.set(self.config.get("s3.remote_name", "s3"))
+        self.s3_bucket_var.set(self.config.get("s3.bucket", ""))
+        self.storage_class_var.set(self.config.get("s3.storage_class", "STANDARD"))
+        self.dry_run_var.set(self.config.get("sync.dry_run", True))
+        self.delete_dest_var.set(self.config.get("sync.delete_destination", False))
+        
+    def log_message(self, message: str):
+        """Add a message to the log area."""
+        def update_log():
+            self.log_text.config(state=tk.NORMAL)
+            self.log_text.insert(tk.END, f"{message}\n")
+            self.log_text.see(tk.END)
+            self.log_text.config(state=tk.DISABLED)
+            
+        # Ensure GUI updates happen on main thread
+        if threading.current_thread() == threading.main_thread():
+            update_log()
+        else:
+            self.root.after(0, update_log)
