@@ -2,7 +2,7 @@
 
 Version: 01.00
 
-A Python GUI application that syncs Dropbox files directly to Amazon S3 or Glacier storage using rclone, without downloading files to your local machine first.
+A Python GUI application that syncs Dropbox files directly to Amazon S3 or Glacier storage using rclone, without downloading files to your local machine first. Created using Warp AI.
 
 ## Features
 
