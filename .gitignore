@@ -164,3 +164,5 @@ cython_debug/
 config.json
 logs/
 temp/
+.DS_Store
+/alias to dropbox-s3-sync
