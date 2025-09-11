@@ -2,7 +2,7 @@
 Rclone Manager for Dropbox to S3 Sync Application
 Handles all rclone command execution and process management.
 
-Version: 01.00
+Version: 04.16
 """
 
 import subprocess
@@ -98,12 +98,16 @@ class RcloneManager:
         Sync files from source to destination using rclone.
         
         Args:
-            source: Source path (e.g., "dropbox:")
+            source: Source path (e.g., "dropbox:" or "dropbox:folder/path")
             destination: Destination path (e.g., "s3:bucket-name")
             dry_run: If True, only show what would be done
             delete: If True, delete files in destination not in source
             callback: Function to call with output messages
         """
+        if callback:
+            callback(f"Source: {source}")
+            callback(f"Destination: {destination}")
+        
         cmd = ["rclone", "sync", source, destination]
         
         # Add dry run flag
@@ -138,6 +142,26 @@ class RcloneManager:
                 callback("Dry run completed successfully")
             else:
                 callback("File sync completed successfully")
+                
+        # Store sync information in config for resume capability
+        if not dry_run:
+            self.config.set("last_sync.source", source)
+            self.config.set("last_sync.destination", destination)
+            self.config.set("last_sync.timestamp", 
+                           __import__('datetime').datetime.now().isoformat())
+            self.config.set("last_sync.status", "success" if success else "failed")
+            self.config.set("last_sync.dry_run", dry_run)
+            self.config.save_config()
+                
+        return success
+        if not dry_run:
+            self.config.set("last_sync.source", source)
+            self.config.set("last_sync.destination", destination)
+            self.config.set("last_sync.timestamp", 
+                           __import__('datetime').datetime.now().isoformat())
+            self.config.set("last_sync.status", "success" if success else "failed")
+            self.config.set("last_sync.dry_run", dry_run)
+            self.config.save_config()
                 
         return success
     
@@ -197,3 +221,16 @@ class RcloneManager:
                     return line
                     
         return None
+    
+    def validate_folder_path(self, remote_name: str, folder_path: str) -> bool:
+        """Validate that a folder path exists in the Dropbox remote."""
+        if not folder_path:
+            return True  # Empty path means root, which should always exist
+        
+        # Normalize the folder path
+        folder_path = folder_path.strip('/').replace('\\', '/')
+        full_path = f"{remote_name}:{folder_path}"
+        
+        cmd = ["rclone", "lsd", full_path, "--max-depth", "1"]
+        success, output = self._run_command(cmd)
+        return success

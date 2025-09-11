@@ -2,13 +2,15 @@
 Main Window for Dropbox to S3 Sync Application
 Provides the primary GUI interface for configuring and running sync operations.
 
-Version: 01.00
+Version: 04.16
 """
 
 import tkinter as tk
-from tkinter import ttk, messagebox, scrolledtext
+from tkinter import ttk, messagebox, scrolledtext, filedialog
 import threading
 from typing import Optional
+import os
+from pathlib import Path
 
 from config.config_manager import ConfigManager
 from sync.rclone_manager import RcloneManager
@@ -28,7 +30,7 @@ class MainWindow:
         
     def setup_window(self):
         """Configure the main window properties."""
-        self.root.title("Dropbox to S3 Sync - Version 01.00")
+        self.root.title("Dropbox to S3 Sync - Version 04.16")
         self.root.geometry("800x700")
         self.root.resizable(True, True)
         
@@ -71,6 +73,40 @@ class MainWindow:
         
         ttk.Button(frame, text="Test Dropbox Connection", 
                   command=self.test_dropbox_connection).grid(row=0, column=2, padx=(10, 0))
+        
+        # Sync scope options
+        ttk.Label(frame, text="Sync Scope:").grid(row=1, column=0, sticky=tk.W, padx=(0, 10), pady=(10, 0))
+        self.sync_entire_var = tk.BooleanVar(value=True)
+        scope_frame = ttk.Frame(frame)
+        scope_frame.grid(row=1, column=1, columnspan=2, sticky=(tk.W, tk.E), pady=(10, 0))
+        ttk.Radiobutton(scope_frame, text="Entire Dropbox", variable=self.sync_entire_var, value=True,
+                        command=self.on_scope_change).pack(side=tk.LEFT)
+        ttk.Radiobutton(scope_frame, text="Specific Folder", variable=self.sync_entire_var, value=False,
+                        command=self.on_scope_change).pack(side=tk.LEFT, padx=(20, 0))
+        
+        # Folder selection (Dropbox-relative path)
+        self.folder_path_var = tk.StringVar()
+        ttk.Label(frame, text="Folder Path:").grid(row=2, column=0, sticky=tk.W, padx=(0, 10), pady=(5, 0))
+        self.folder_entry = ttk.Entry(frame, textvariable=self.folder_path_var)
+        self.folder_entry.grid(row=2, column=1, sticky=(tk.W, tk.E), pady=(5, 0))
+        ttk.Button(frame, text="Browse...", command=self.browse_dropbox_folder).grid(row=2, column=2, padx=(10, 0), pady=(5, 0))
+        
+        # Sync scope options
+        ttk.Label(frame, text="Sync Scope:").grid(row=1, column=0, sticky=tk.W, padx=(0, 10), pady=(10, 0))
+        self.sync_entire_var = tk.BooleanVar(value=True)
+        scope_frame = ttk.Frame(frame)
+        scope_frame.grid(row=1, column=1, columnspan=2, sticky=(tk.W, tk.E), pady=(10, 0))
+        ttk.Radiobutton(scope_frame, text="Entire Dropbox", variable=self.sync_entire_var, value=True,
+                        command=self.on_scope_change).pack(side=tk.LEFT)
+        ttk.Radiobutton(scope_frame, text="Specific Folder", variable=self.sync_entire_var, value=False,
+                        command=self.on_scope_change).pack(side=tk.LEFT, padx=(20, 0))
+        
+        # Folder selection (Dropbox-relative path)
+        self.folder_path_var = tk.StringVar()
+        ttk.Label(frame, text="Folder Path:").grid(row=2, column=0, sticky=tk.W, padx=(0, 10), pady=(5, 0))
+        self.folder_entry = ttk.Entry(frame, textvariable=self.folder_path_var)
+        self.folder_entry.grid(row=2, column=1, sticky=(tk.W, tk.E), pady=(5, 0))
+        ttk.Button(frame, text="Browse...", command=self.browse_dropbox_folder).grid(row=2, column=2, padx=(10, 0), pady=(5, 0))
         
     def create_s3_section(self, parent, row):
         """Create S3/Glacier configuration section."""
@@ -157,6 +193,38 @@ class MainWindow:
         else:
             self.s3_frame.grid_remove()
             
+    def on_scope_change(self):
+        """Enable/disable folder controls based on scope selection."""
+        is_entire = self.sync_entire_var.get()
+        state = tk.DISABLED if is_entire else tk.NORMAL
+        self.folder_entry.config(state=state)
+        
+    def browse_dropbox_folder(self):
+        """Open macOS folder selection dialog within the local Dropbox folder.
+        This uses the local Finder file list rather than calling Dropbox APIs.
+        """
+        # Try common Dropbox locations
+        possible_paths = [
+            os.path.expanduser("~/Dropbox"),
+            os.path.expanduser("~/Library/CloudStorage/Dropbox"),
+        ]
+        base_path = None
+        for p in possible_paths:
+            if os.path.isdir(p):
+                base_path = p
+                break
+        
+        initial_dir = base_path if base_path else os.path.expanduser("~")
+        selected_dir = filedialog.askdirectory(initialdir=initial_dir, title="Select Dropbox Folder")
+        if selected_dir:
+            # Convert absolute path to Dropbox-relative if within Dropbox
+            folder_path = selected_dir
+            if base_path and selected_dir.startswith(base_path):
+                rel = os.path.relpath(selected_dir, base_path)
+                # Normalize to use forward slashes as rclone expects
+                folder_path = rel.replace(os.sep, "/")
+            self.folder_path_var.set(folder_path)
+            
     def test_dropbox_connection(self):
         """Test Dropbox connection."""
         self.log_message("Testing Dropbox connection...")
@@ -196,7 +264,15 @@ class MainWindow:
     def run_sync(self):
         """Execute the sync operation."""
         try:
+            # Build source path based on scope
             source = f"{self.dropbox_remote_var.get()}:"
+            if not self.sync_entire_var.get():
+                fp = self.folder_path_var.get().strip()
+                if fp:
+                    # Ensure no leading/trailing slashes issues
+                    fp = fp.lstrip('/').rstrip('/')
+                    source = f"{source}{fp}"
+            
             dest = f"{self.s3_remote_var.get()}:{self.s3_bucket_var.get()}"
             
             success = self.rclone.sync(
@@ -236,6 +312,8 @@ class MainWindow:
     def save_configuration(self):
         """Save current configuration to file."""
         self.config.set("dropbox.remote_name", self.dropbox_remote_var.get())
+        self.config.set("dropbox.sync_entire_drive", self.sync_entire_var.get())
+        self.config.set("dropbox.folder_path", self.folder_path_var.get())
         self.config.set("s3.remote_name", self.s3_remote_var.get())
         self.config.set("s3.bucket", self.s3_bucket_var.get())
         self.config.set("s3.storage_class", self.storage_class_var.get())
@@ -255,11 +333,16 @@ class MainWindow:
     def load_config_values(self):
         """Load configuration values into GUI elements."""
         self.dropbox_remote_var.set(self.config.get("dropbox.remote_name", "dropbox"))
+        self.sync_entire_var.set(self.config.get("dropbox.sync_entire_drive", True))
+        self.folder_path_var.set(self.config.get("dropbox.folder_path", ""))
         self.s3_remote_var.set(self.config.get("s3.remote_name", "s3"))
         self.s3_bucket_var.set(self.config.get("s3.bucket", ""))
         self.storage_class_var.set(self.config.get("s3.storage_class", "STANDARD"))
         self.dry_run_var.set(self.config.get("sync.dry_run", True))
         self.delete_dest_var.set(self.config.get("sync.delete_destination", False))
+        
+        # Ensure UI reflects scope
+        self.on_scope_change()
         
     def log_message(self, message: str):
         """Add a message to the log area."""

@@ -2,7 +2,7 @@
 Configuration Manager for Dropbox to S3 Sync Application
 Handles loading and saving of application settings.
 
-Version: 01.00
+Version: 04.16
 """
 
 import os
@@ -37,7 +37,9 @@ class ConfigManager:
         return {
             "dropbox": {
                 "remote_name": "dropbox",
-                "configured": False
+                "configured": False,
+                "sync_entire_drive": True,
+                "folder_path": ""
             },
             "s3": {
                 "remote_name": "s3",

@@ -3,7 +3,7 @@
 Dropbox to S3 Sync Application
 Main entry point for the GUI application that syncs Dropbox to S3/Glacier using rclone.
 
-Version: 01.00
+Version: 04.16
 """
 
 import sys
