@@ -1,13 +1,16 @@
 """
 Rclone Manager for Dropbox to S3 Sync Application
-Handles all rclone command execution and process management.
+Handles all rclone command execution and process management with connection monitoring and retry logic.
 
-Version: 04.16
+Version: 04.17
 """
 
 import subprocess
 import shlex
 import logging
+import time
+import signal
+import threading
 from typing import Callable, Optional, List
 from pathlib import Path
 
@@ -15,11 +18,14 @@ from config.config_manager import ConfigManager
 
 
 class RcloneManager:
-    """Manages rclone operations for syncing Dropbox to S3/Glacier."""
+    """Manages rclone operations for syncing Dropbox to S3/Glacier with automatic retry capabilities."""
     
     def __init__(self, config: ConfigManager):
         self.config = config
         self.logger = logging.getLogger(__name__)
+        self.current_process = None
+        self.sync_interrupted = False
+        self.retry_timer = None
         
         # Set up logging
         logging.basicConfig(level=logging.INFO)
@@ -32,7 +38,7 @@ class RcloneManager:
             if callback:
                 callback(f"Executing: {cmd_str}")
             
-            process = subprocess.Popen(
+            self.current_process = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -45,24 +51,32 @@ class RcloneManager:
             
             # Read output line by line in real time
             while True:
-                output = process.stdout.readline()
-                if output == '' and process.poll() is not None:
+                output = self.current_process.stdout.readline()
+                if output == '' and self.current_process.poll() is not None:
                     break
                 if output:
                     line = output.strip()
                     output_lines.append(line)
                     if callback:
                         callback(line)
+                    
+                    # Check for connection errors
+                    if self._is_connection_error(line) and callback:
+                        callback("⚠️ Connection issue detected")
             
             # Wait for process to complete
-            return_code = process.poll()
+            return_code = self.current_process.poll()
             full_output = '\n'.join(output_lines)
             
             success = return_code == 0
             
             if not success and callback:
                 callback(f"Command failed with return code: {return_code}")
+                # Check if it's a network-related failure
+                if self._is_network_failure(full_output):
+                    callback("🔌 Network-related failure detected")
                 
+            self.current_process = None
             return success, full_output
             
         except FileNotFoundError:
@@ -76,6 +90,47 @@ class RcloneManager:
             if callback:
                 callback(error_msg)
             return False, error_msg
+    
+    def _is_connection_error(self, line: str) -> bool:
+        """Check if a line indicates a connection error."""
+        connection_errors = [
+            'connection reset',
+            'timeout',
+            'network unreachable',
+            'connection refused',
+            'temporary failure',
+            'i/o timeout',
+            'context deadline exceeded',
+            'connection lost',
+            'dial tcp'
+        ]
+        return any(error.lower() in line.lower() for error in connection_errors)
+    
+    def _is_network_failure(self, output: str) -> bool:
+        """Check if the output indicates a network failure."""
+        network_failures = [
+            'network error',
+            'connection failed',
+            'dns lookup failed',
+            'ssl error',
+            'certificate error',
+            'too many requests',
+            'rate limit'
+        ]
+        return any(failure.lower() in output.lower() for failure in network_failures)
+    
+    def interrupt_sync(self):
+        """Interrupt the current sync operation."""
+        self.sync_interrupted = True
+        if self.current_process:
+            try:
+                self.current_process.terminate()
+                # Wait a bit for graceful termination
+                time.sleep(2)
+                if self.current_process.poll() is None:
+                    self.current_process.kill()
+            except Exception as e:
+                self.logger.error(f"Error interrupting sync: {e}")
     
     def test_dropbox_connection(self, remote_name: str) -> bool:
         """Test connection to Dropbox remote."""
@@ -92,6 +147,54 @@ class RcloneManager:
         success, output = self._run_command(cmd)
         return success
     
+    def sync_with_retry(self, source: str, destination: str, dry_run: bool = True, 
+                       delete: bool = False, callback: Optional[Callable[[str], None]] = None) -> bool:
+        """
+        Sync with automatic retry on connection failures.
+        """
+        max_retries = self.config.get("sync.max_retries", 3)
+        retry_delay = self.config.get("sync.retry_delay", 30)
+        auto_retry = self.config.get("sync.auto_retry", True)
+        
+        # Mark sync as starting
+        self.config.mark_sync_interrupted(source, destination, 0)
+        
+        retry_count = 0
+        
+        while retry_count <= max_retries:
+            if callback:
+                if retry_count > 0:
+                    callback(f"🔄 Retry attempt {retry_count}/{max_retries}")
+                
+            success = self.sync(source, destination, dry_run, delete, callback)
+            
+            if success or not auto_retry:
+                self.config.mark_sync_completed(success)
+                return success
+            
+            # Failed - check if we should retry
+            retry_count += 1
+            if retry_count <= max_retries:
+                self.config.increment_retry_count()
+                
+                if callback:
+                    callback(f"⏳ Waiting {retry_delay} seconds before retry...")
+                
+                # Wait before retry (interruptible)
+                for i in range(retry_delay):
+                    if self.sync_interrupted:
+                        if callback:
+                            callback("🛑 Sync interrupted by user")
+                        return False
+                    time.sleep(1)
+            else:
+                if callback:
+                    callback(f"❌ Max retries ({max_retries}) exceeded")
+                self.config.mark_sync_completed(False)
+                return False
+        
+        return False
+    
     def sync(self, source: str, destination: str, dry_run: bool = True, 
              delete: bool = False, callback: Optional[Callable[[str], None]] = None) -> bool:
         """
@@ -104,9 +207,11 @@ class RcloneManager:
             delete: If True, delete files in destination not in source
             callback: Function to call with output messages
         """
+        self.sync_interrupted = False
+        
         if callback:
-            callback(f"Source: {source}")
-            callback(f"Destination: {destination}")
+            callback(f"📁 Source: {source}")
+            callback(f"🎯 Destination: {destination}")
         
         cmd = ["rclone", "sync", source, destination]
         
@@ -124,6 +229,9 @@ class RcloneManager:
         # Add stats to show transfer progress
         cmd.extend(["--stats", "10s"])
         
+        # Add retry flags for better reliability
+        cmd.extend(["--retries", "3", "--low-level-retries", "10"])
+        
         # Add storage class if it's S3
         storage_class = self.config.get("s3.storage_class", "STANDARD")
         if "s3:" in destination and storage_class != "STANDARD":
@@ -131,39 +239,44 @@ class RcloneManager:
         
         if callback:
             if dry_run:
-                callback("Starting dry run (no files will be transferred)")
+                callback("🧪 Starting dry run (no files will be transferred)")
             else:
-                callback("Starting actual file transfer")
+                callback("🚀 Starting actual file transfer")
                 
         success, output = self._run_command(cmd, callback)
         
         if success and callback:
             if dry_run:
-                callback("Dry run completed successfully")
+                callback("✅ Dry run completed successfully")
             else:
-                callback("File sync completed successfully")
-                
-        # Store sync information in config for resume capability
-        if not dry_run:
-            self.config.set("last_sync.source", source)
-            self.config.set("last_sync.destination", destination)
-            self.config.set("last_sync.timestamp", 
-                           __import__('datetime').datetime.now().isoformat())
-            self.config.set("last_sync.status", "success" if success else "failed")
-            self.config.set("last_sync.dry_run", dry_run)
-            self.config.save_config()
+                callback("✅ File sync completed successfully")
+        elif not success and callback:
+            if self.sync_interrupted:
+                callback("⏹️ Sync was interrupted")
+            else:
+                callback("❌ Sync failed")
                 
         return success
-        if not dry_run:
-            self.config.set("last_sync.source", source)
-            self.config.set("last_sync.destination", destination)
-            self.config.set("last_sync.timestamp", 
-                           __import__('datetime').datetime.now().isoformat())
-            self.config.set("last_sync.status", "success" if success else "failed")
-            self.config.set("last_sync.dry_run", dry_run)
-            self.config.save_config()
-                
-        return success
+    
+    def resume_sync(self, callback: Optional[Callable[[str], None]] = None) -> bool:
+        """Resume an interrupted sync operation."""
+        resumable_sync = self.config.get_resumable_sync()
+        if not resumable_sync:
+            if callback:
+                callback("No resumable sync found")
+            return False
+        
+        source = resumable_sync.get("source")
+        destination = resumable_sync.get("destination")
+        dry_run = resumable_sync.get("dry_run", False)
+        retry_count = resumable_sync.get("retry_count", 0)
+        
+        if callback:
+            callback(f"🔄 Resuming sync from {source} to {destination}")
+            callback(f"Previous retry count: {retry_count}")
+        
+        # Use sync_with_retry to continue with retry logic
+        return self.sync_with_retry(source, destination, dry_run, callback=callback)
     
     def list_remotes(self) -> List[str]:
         """List all configured rclone remotes."""

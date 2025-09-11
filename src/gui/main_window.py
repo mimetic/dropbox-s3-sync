@@ -2,7 +2,7 @@
 Main Window for Dropbox to S3 Sync Application
 Provides the primary GUI interface for configuring and running sync operations.
 
-Version: 04.16
+Version: 04.17
 """
 
 import tkinter as tk
@@ -30,7 +30,7 @@ class MainWindow:
         
     def setup_window(self):
         """Configure the main window properties."""
-        self.root.title("Dropbox to S3 Sync - Version 04.16")
+        self.root.title("Dropbox to S3 Sync - Version 04.17")
         self.root.geometry("800x700")
         self.root.resizable(True, True)
         
@@ -73,23 +73,6 @@ class MainWindow:
         
         ttk.Button(frame, text="Test Dropbox Connection", 
                   command=self.test_dropbox_connection).grid(row=0, column=2, padx=(10, 0))
-        
-        # Sync scope options
-        ttk.Label(frame, text="Sync Scope:").grid(row=1, column=0, sticky=tk.W, padx=(0, 10), pady=(10, 0))
-        self.sync_entire_var = tk.BooleanVar(value=True)
-        scope_frame = ttk.Frame(frame)
-        scope_frame.grid(row=1, column=1, columnspan=2, sticky=(tk.W, tk.E), pady=(10, 0))
-        ttk.Radiobutton(scope_frame, text="Entire Dropbox", variable=self.sync_entire_var, value=True,
-                        command=self.on_scope_change).pack(side=tk.LEFT)
-        ttk.Radiobutton(scope_frame, text="Specific Folder", variable=self.sync_entire_var, value=False,
-                        command=self.on_scope_change).pack(side=tk.LEFT, padx=(20, 0))
-        
-        # Folder selection (Dropbox-relative path)
-        self.folder_path_var = tk.StringVar()
-        ttk.Label(frame, text="Folder Path:").grid(row=2, column=0, sticky=tk.W, padx=(0, 10), pady=(5, 0))
-        self.folder_entry = ttk.Entry(frame, textvariable=self.folder_path_var)
-        self.folder_entry.grid(row=2, column=1, sticky=(tk.W, tk.E), pady=(5, 0))
-        ttk.Button(frame, text="Browse...", command=self.browse_dropbox_folder).grid(row=2, column=2, padx=(10, 0), pady=(5, 0))
         
         # Sync scope options
         ttk.Label(frame, text="Sync Scope:").grid(row=1, column=0, sticky=tk.W, padx=(0, 10), pady=(10, 0))
@@ -162,6 +145,19 @@ class MainWindow:
         ttk.Checkbutton(options_frame, text="Delete files not in source", 
                        variable=self.delete_dest_var).pack(side=tk.LEFT, padx=(20, 0))
         
+        # Retry options
+        retry_frame = ttk.Frame(frame)
+        retry_frame.pack(fill=tk.X, pady=(8, 0))
+        self.auto_retry_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(retry_frame, text="Auto-retry on connection errors", 
+                        variable=self.auto_retry_var).pack(side=tk.LEFT)
+        ttk.Label(retry_frame, text="Max retries:").pack(side=tk.LEFT, padx=(20, 5))
+        self.max_retries_var = tk.IntVar(value=3)
+        ttk.Spinbox(retry_frame, from_=0, to=20, textvariable=self.max_retries_var, width=5).pack(side=tk.LEFT)
+        ttk.Label(retry_frame, text="Retry delay (s):").pack(side=tk.LEFT, padx=(20, 5))
+        self.retry_delay_var = tk.IntVar(value=30)
+        ttk.Spinbox(retry_frame, from_=1, to=600, textvariable=self.retry_delay_var, width=6).pack(side=tk.LEFT)
+        
     def create_control_buttons(self, parent, row):
         """Create control buttons section."""
         frame = ttk.Frame(parent)
@@ -175,6 +171,9 @@ class MainWindow:
         
         ttk.Button(frame, text="Load Configuration", 
                   command=self.load_configuration).pack(side=tk.LEFT, padx=(10, 0))
+        
+        ttk.Button(frame, text="Resume Last Sync", 
+                  command=self.resume_last_sync).pack(side=tk.LEFT, padx=(10, 0))
         
     def create_log_area(self, parent, row):
         """Create log/output area."""
@@ -275,7 +274,14 @@ class MainWindow:
             
             dest = f"{self.s3_remote_var.get()}:{self.s3_bucket_var.get()}"
             
-            success = self.rclone.sync(
+            # Persist retry settings to config
+            self.config.set("sync.auto_retry", self.auto_retry_var.get())
+            self.config.set("sync.max_retries", int(self.max_retries_var.get()))
+            self.config.set("sync.retry_delay", int(self.retry_delay_var.get()))
+            self.config.save_config()
+            
+            # Use retry-aware sync
+            success = self.rclone.sync_with_retry(
                 source=source,
                 destination=dest,
                 dry_run=self.dry_run_var.get(),
@@ -330,6 +336,21 @@ class MainWindow:
         self.log_message("Configuration loaded")
         messagebox.showinfo("Success", "Configuration loaded successfully!")
         
+    def resume_last_sync(self):
+        """Resume the last interrupted sync."""
+        def do_resume():
+            success = self.rclone.resume_sync(callback=self.log_message)
+            if success:
+                self.root.after(0, lambda: self.log_message("✓ Resume completed successfully"))
+                self.root.after(0, lambda: messagebox.showinfo("Success", "Resume completed successfully!"))
+            else:
+                self.root.after(0, lambda: self.log_message("✗ Resume failed"))
+                self.root.after(0, lambda: messagebox.showerror("Error", "Resume failed."))
+        
+        t = threading.Thread(target=do_resume)
+        t.daemon = True
+        t.start()
+        
     def load_config_values(self):
         """Load configuration values into GUI elements."""
         self.dropbox_remote_var.set(self.config.get("dropbox.remote_name", "dropbox"))
@@ -341,8 +362,20 @@ class MainWindow:
         self.dry_run_var.set(self.config.get("sync.dry_run", True))
         self.delete_dest_var.set(self.config.get("sync.delete_destination", False))
         
+        # Load retry settings
+        self.auto_retry_var.set(self.config.get("sync.auto_retry", True))
+        self.max_retries_var.set(self.config.get("sync.max_retries", 3))
+        self.retry_delay_var.set(self.config.get("sync.retry_delay", 30))
+        
         # Ensure UI reflects scope
         self.on_scope_change()
+        
+        # Notify if there's an interrupted sync
+        if self.config.has_interrupted_sync():
+            last = self.config.get("last_sync", {})
+            src = last.get("source", "")
+            dst = last.get("destination", "")
+            self.log_message(f"↻ Interrupted sync detected: {src} -> {dst}. Use 'Resume Last Sync' to continue.")
         
     def log_message(self, message: str):
         """Add a message to the log area."""
