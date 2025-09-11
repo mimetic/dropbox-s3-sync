@@ -2,7 +2,7 @@
 Main Window for Dropbox to S3 Sync Application
 Provides the primary GUI interface for configuring and running sync operations.
 
-Version: 04.17
+Version: 04.19 - Stop Button + Path Fix
 """
 
 import tkinter as tk
@@ -30,7 +30,7 @@ class MainWindow:
         
     def setup_window(self):
         """Configure the main window properties."""
-        self.root.title("Dropbox to S3 Sync - Version 04.17")
+        self.root.title("Dropbox to S3 Sync - Version 04.19")
         self.root.geometry("800x700")
         self.root.resizable(True, True)
         
@@ -166,6 +166,9 @@ class MainWindow:
         self.sync_button = ttk.Button(frame, text="Start Sync", command=self.start_sync)
         self.sync_button.pack(side=tk.LEFT)
         
+        self.stop_button = ttk.Button(frame, text="Stop Sync", command=self.stop_sync, state=tk.DISABLED)
+        self.stop_button.pack(side=tk.LEFT, padx=(5, 0))
+        
         ttk.Button(frame, text="Save Configuration", 
                   command=self.save_configuration).pack(side=tk.LEFT, padx=(10, 0))
         
@@ -210,19 +213,40 @@ class MainWindow:
         base_path = None
         for p in possible_paths:
             if os.path.isdir(p):
-                base_path = p
+                # Resolve symlinks to get the real path
+                real_path = os.path.realpath(p)
+                base_path = real_path
+                self.log_message(f"📁 Found Dropbox at: {p} (real path: {real_path})")
                 break
         
-        initial_dir = base_path if base_path else os.path.expanduser("~")
+        if not base_path:
+            messagebox.showwarning("Dropbox Not Found", 
+                                 "Could not find local Dropbox folder. Please ensure Dropbox is installed and synced.")
+            return
+        
+        initial_dir = base_path
         selected_dir = filedialog.askdirectory(initialdir=initial_dir, title="Select Dropbox Folder")
         if selected_dir:
-            # Convert absolute path to Dropbox-relative if within Dropbox
-            folder_path = selected_dir
-            if base_path and selected_dir.startswith(base_path):
-                rel = os.path.relpath(selected_dir, base_path)
+            # Resolve the selected directory to its real path too
+            selected_real = os.path.realpath(selected_dir)
+            self.log_message(f"📂 Selected: {selected_dir}")
+            self.log_message(f"📂 Selected (real): {selected_real}")
+            
+            # Convert absolute path to Dropbox-relative using real paths
+            if selected_real.startswith(base_path):
+                rel = os.path.relpath(selected_real, base_path)
                 # Normalize to use forward slashes as rclone expects
                 folder_path = rel.replace(os.sep, "/")
-            self.folder_path_var.set(folder_path)
+                # Handle case where user selects Dropbox root
+                if folder_path == ".":
+                    folder_path = ""
+                self.log_message(f"✅ Relative path: '{folder_path}'")
+                self.folder_path_var.set(folder_path)
+            else:
+                messagebox.showerror("Invalid Selection", 
+                                   f"Please select a folder within your Dropbox directory:\n{base_path}\n\nYou selected: {selected_real}")
+                self.log_message(f"❌ Selected folder is not within Dropbox base: {base_path}")
+                self.log_message(f"❌ Selected real path: {selected_real}")
             
     def test_dropbox_connection(self):
         """Test Dropbox connection."""
@@ -253,6 +277,7 @@ class MainWindow:
             return
             
         self.sync_button.config(state=tk.DISABLED, text="Syncing...")
+        self.stop_button.config(state=tk.NORMAL)
         self.log_message("Starting sync operation...")
         
         # Run sync in separate thread to prevent GUI freezing
@@ -264,15 +289,41 @@ class MainWindow:
         """Execute the sync operation."""
         try:
             # Build source path based on scope
-            source = f"{self.dropbox_remote_var.get()}:"
+            remote_name = self.dropbox_remote_var.get().strip()
+            source = f"{remote_name}:"
+            folder_for_dest = ""
+            
             if not self.sync_entire_var.get():
                 fp = self.folder_path_var.get().strip()
                 if fp:
                     # Ensure no leading/trailing slashes issues
                     fp = fp.lstrip('/').rstrip('/')
+                    # Validate that this is a relative path, not absolute
+                    if os.path.isabs(fp):
+                        self.log_message(f"❌ ERROR: Folder path appears to be absolute: {fp}")
+                        self.log_message("⚠️ Please use the Browse button to select a Dropbox folder")
+                        return
+                    # Keep the original folder path for use in the destination
+                    folder_for_dest = fp
+                    # Create source path for rclone
                     source = f"{source}{fp}"
+                    self.log_message(f"📁 Syncing specific folder: {fp}")
+            else:
+                self.log_message("🌍 Syncing entire Dropbox")
             
-            dest = f"{self.s3_remote_var.get()}:{self.s3_bucket_var.get()}"
+            self.log_message(f"🚀 Final source path: {source}")
+            
+            # Build destination path - preserve folder structure when syncing specific folder
+            base_dest = f"{self.s3_remote_var.get()}:{self.s3_bucket_var.get()}"
+            if folder_for_dest:
+                # Get the folder name from the full path
+                folder_name = folder_for_dest.split('/')[-1]
+                dest = f"{base_dest}/{folder_name}"
+                self.log_message(f"🎯 Preserving folder structure: {folder_name} will be created on S3")
+            else:
+                dest = base_dest
+            
+            self.log_message(f"📋 Final destination path: {dest}")
             
             # Persist retry settings to config
             self.config.set("sync.auto_retry", self.auto_retry_var.get())
@@ -298,6 +349,7 @@ class MainWindow:
                 
         finally:
             self.root.after(0, lambda: self.sync_button.config(state=tk.NORMAL, text="Start Sync"))
+            self.root.after(0, lambda: self.stop_button.config(state=tk.DISABLED))
             
     def validate_config(self):
         """Validate current configuration."""
@@ -350,6 +402,13 @@ class MainWindow:
         t = threading.Thread(target=do_resume)
         t.daemon = True
         t.start()
+        
+    def stop_sync(self):
+        """Stop the current sync operation."""
+        self.log_message("🛑 Stopping sync operation...")
+        self.rclone.interrupt_sync()
+        self.stop_button.config(state=tk.DISABLED)
+        self.sync_button.config(state=tk.NORMAL, text="Start Sync")
         
     def load_config_values(self):
         """Load configuration values into GUI elements."""
