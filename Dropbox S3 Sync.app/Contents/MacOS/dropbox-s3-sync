@@ -1,0 +1,46 @@
+#!/bin/bash
+
+# Dropbox S3 Sync Launcher Script
+# Version: 04.17
+
+# Get the directory where the app bundle is located
+APP_DIR="$(dirname "$(dirname "$(dirname "$0")")")"
+
+# Change to the app directory 
+cd "$APP_DIR"
+
+# Check if Python 3 is available
+if command -v python3 >/dev/null 2>&1; then
+    PYTHON_CMD="python3"
+elif command -v python >/dev/null 2>&1; then
+    PYTHON_CMD="python"
+else
+    osascript -e 'display alert "Python Required" message "Python 3 is required to run Dropbox S3 Sync. Please install Python 3 from python.org or using Homebrew." buttons {"OK"} default button "OK"'
+    exit 1
+fi
+
+# Check if rclone is available
+if ! command -v rclone >/dev/null 2>&1; then
+    osascript -e 'display alert "rclone Required" message "rclone is required for syncing. Please install rclone using: brew install rclone" buttons {"OK"} default button "OK"'
+    exit 1
+fi
+
+# Check if required files exist
+if [[ ! -f "main.py" ]]; then
+    osascript -e 'display alert "Application Error" message "main.py not found. Please ensure the Dropbox S3 Sync application is properly installed." buttons {"OK"} default button "OK"'
+    exit 1
+fi
+
+if [[ ! -d "src" ]]; then
+    osascript -e 'display alert "Application Error" message "src directory not found. Please ensure the Dropbox S3 Sync application is properly installed." buttons {"OK"} default button "OK"'
+    exit 1
+fi
+
+# Install dependencies if requirements.txt exists
+if [[ -f "requirements.txt" ]]; then
+    echo "Installing/checking dependencies..."
+    $PYTHON_CMD -m pip install --user -r requirements.txt >/dev/null 2>&1
+fi
+
+# Run the application
+exec $PYTHON_CMD main.py "$@"

@@ -2,7 +2,7 @@
 Rclone Manager for Dropbox to S3 Sync Application
 Handles all rclone command execution and process management with connection monitoring and retry logic.
 
-Version: 04.17
+Version: 04.18 - CRITICAL SAFETY FIX
 """
 
 import subprocess
@@ -213,15 +213,19 @@ class RcloneManager:
             callback(f"📁 Source: {source}")
             callback(f"🎯 Destination: {destination}")
         
-        cmd = ["rclone", "sync", source, destination]
+        # CRITICAL SAFETY: Use 'copy' by default (safe), only use 'sync' (deletes files) when explicitly requested
+        if delete:
+            cmd = ["rclone", "sync", source, destination]
+            if callback:
+                callback("⚠️ WARNING: Using SYNC mode - files in destination not in source will be DELETED!")
+        else:
+            cmd = ["rclone", "copy", source, destination]
+            if callback:
+                callback("🛡️ SAFE MODE: Using COPY mode - destination files will be preserved")
         
         # Add dry run flag
         if dry_run:
             cmd.append("--dry-run")
-        
-        # Add delete flag
-        if delete:
-            cmd.append("--delete-during")
         
         # Add verbose output for better user feedback
         cmd.extend(["--verbose", "--progress"])
