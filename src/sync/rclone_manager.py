@@ -2,7 +2,7 @@
 Rclone Manager for Dropbox to S3 Sync Application
 Handles all rclone command execution and process management with connection monitoring and retry logic.
 
-Version: 04.18 - CRITICAL SAFETY FIX
+Version: 04.20 - Smart log filtering for existing files
 """
 
 import subprocess
@@ -118,6 +118,118 @@ class RcloneManager:
             'rate limit'
         ]
         return any(failure.lower() in output.lower() for failure in network_failures)
+    
+    def _should_show_log_line(self, line: str, files_transferred: int) -> bool:
+        """Determine if a log line should be shown based on transfer activity."""
+        line_lower = line.lower()
+        
+        # Always show important messages
+        important_patterns = [
+            'error', 'failed', 'warning', 'retry', 'connection',
+            'starting', 'completed', 'interrupted', 'executing',
+            'source:', 'destination:', 'safe mode', 'sync mode'
+        ]
+        
+        if any(pattern in line_lower for pattern in important_patterns):
+            return True
+            
+        # If no files are being transferred, suppress verbose stats
+        if files_transferred == 0:
+            stats_patterns = [
+                'transferred:', 'checks:', 'elapsed time:',
+                'transferring:', 'checking:', 'errors:', 'checks:',
+                '* /', '✓ /'
+            ]
+            
+            # Don't show stats if no transfers are happening
+            if any(pattern in line_lower for pattern in stats_patterns):
+                return False
+                
+        return True
+    
+    def _run_sync_command(self, cmd: List[str], callback: Optional[Callable[[str], None]] = None) -> tuple[bool, str]:
+        """Execute a sync command with smart log filtering for existing files."""
+        try:
+            # Log the command being executed
+            cmd_str = ' '.join(shlex.quote(arg) for arg in cmd)
+            if callback:
+                callback(f"Executing: {cmd_str}")
+            
+            self.current_process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                universal_newlines=True
+            )
+            
+            output_lines = []
+            files_transferred = 0
+            in_final_stats = False
+            
+            # Read output line by line in real time
+            while True:
+                output = self.current_process.stdout.readline()
+                if output == '' and self.current_process.poll() is not None:
+                    break
+                if output:
+                    line = output.strip()
+                    output_lines.append(line)
+                    
+                    # Track transfers
+                    if 'transferred:' in line.lower():
+                        # Extract number of files transferred
+                        try:
+                            parts = line.split()
+                            for i, part in enumerate(parts):
+                                if 'transferred:' in part.lower():
+                                    if i + 1 < len(parts):
+                                        files_transferred = int(parts[i + 1])
+                                    break
+                        except (ValueError, IndexError):
+                            pass
+                    
+                    # Show summary message for no-transfer scenarios
+                    if files_transferred == 0 and 'transferred:' in line.lower():
+                        if callback:
+                            callback("📁 All files already exist at destination - no transfer needed")
+                        continue
+                        
+                    # Filter output based on transfer activity
+                    if callback and self._should_show_log_line(line, files_transferred):
+                        callback(line)
+                    
+                    # Check for connection errors
+                    if self._is_connection_error(line) and callback:
+                        callback("⚠️ Connection issue detected")
+            
+            # Wait for process to complete
+            return_code = self.current_process.poll()
+            full_output = '\n'.join(output_lines)
+            
+            success = return_code == 0
+            
+            if not success and callback:
+                callback(f"Command failed with return code: {return_code}")
+                # Check if it's a network-related failure
+                if self._is_network_failure(full_output):
+                    callback("🔌 Network-related failure detected")
+                
+            self.current_process = None
+            return success, full_output
+            
+        except FileNotFoundError:
+            error_msg = "rclone not found. Please install rclone and ensure it's in your PATH."
+            if callback:
+                callback(error_msg)
+            return False, error_msg
+            
+        except Exception as e:
+            error_msg = f"Error executing rclone command: {str(e)}"
+            if callback:
+                callback(error_msg)
+            return False, error_msg
     
     def interrupt_sync(self):
         """Interrupt the current sync operation."""
@@ -247,7 +359,7 @@ class RcloneManager:
             else:
                 callback("🚀 Starting actual file transfer")
                 
-        success, output = self._run_command(cmd, callback)
+        success, output = self._run_sync_command(cmd, callback)
         
         if success and callback:
             if dry_run:
