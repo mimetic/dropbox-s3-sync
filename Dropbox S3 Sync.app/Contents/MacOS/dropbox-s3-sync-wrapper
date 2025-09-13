@@ -1,0 +1,14 @@
+#!/bin/bash
+
+# Dropbox S3 Sync Wrapper Script
+# Version: 04.18
+
+# Get the app bundle directory
+BUNDLE_DIR="$(dirname "$(dirname "$0")")"
+RESOURCES_DIR="$BUNDLE_DIR/Resources"
+
+# Add bundled rclone to PATH
+export PATH="$RESOURCES_DIR/bin:$PATH"
+
+# Execute the main application
+exec "$BUNDLE_DIR/MacOS/dropbox-s3-sync" "$@"

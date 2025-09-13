@@ -1,67 +1,85 @@
-# Dropbox to S3 Sync Application
+# Dropbox to S3 Sync
 
-Version: 01.00
+**Version: 04.18**
 
-A Python GUI application that syncs Dropbox files directly to Amazon S3 or Glacier storage using rclone, without downloading files to your local machine first. Created using Warp AI.
+A self-contained macOS GUI application that syncs Dropbox files directly to Amazon S3 or Glacier storage using rclone, without downloading files to your local machine first.
 
 ## Features
 
+- **Self-contained macOS app** - No external dependencies required
 - Direct sync from Dropbox to S3/Glacier without local storage
-- GUI interface for easy configuration
-- Support for both S3 and Glacier storage classes
+- Sync entire Dropbox or specific folders
+- Support for S3 and Glacier destinations with multiple storage classes
 - Dry-run mode for testing sync operations
-- Configurable sync options and logging
+- Auto-retry on connection errors with configurable settings
+- Real-time sync progress and logging
+- Save and load sync configurations
+- Stop sync functionality
 
-## Prerequisites
+## Requirements
 
-- Python 3.8 or higher
-- rclone installed and configured
-- Dropbox account with API access
-- AWS account with S3/Glacier access
+For **using** the app:
+- macOS 10.14 or later
+- No additional dependencies (everything is bundled!)
 
-## Installation
+For **building** the app from source:
+- macOS with Xcode command line tools
+- Python 3.8 or later
+- rclone installed (`brew install rclone`)
 
-1. Clone this repository:
+## Quick Start
+
+### Option 1: Build and Install
+
+1. Build the self-contained app:
    ```bash
-   git clone <repository-url>
-   cd dropbox-s3-sync
+   ./build.sh
    ```
 
-2. Create and activate a virtual environment:
+2. Install to Applications folder:
    ```bash
-   python3 -m venv venv
-   source venv/bin/activate  # On Windows: venv\Scripts\activate
+   ./install.sh
    ```
 
-3. Install dependencies:
-   ```bash
-   pip install -r requirements.txt
-   ```
+3. Launch from Applications, Spotlight, or Launchpad
 
-4. Install and configure rclone:
+### Option 2: Direct Usage
+
+1. Double-click `Dropbox S3 Sync.app` in Finder
+2. Or run: `open "Dropbox S3 Sync.app"`
+
+## First Time Setup
+
+1. **Configure rclone remotes** (one-time setup):
    ```bash
-   # Install rclone (macOS)
-   brew install rclone
-   
-   # Configure Dropbox remote
    rclone config
-   
-   # Configure S3 remote
-   rclone config
    ```
+   - Set up Dropbox remote with OAuth
+   - Set up S3 remote with access keys
 
-## Usage
+2. **Use the app**:
+   - Configure Dropbox settings
+   - Configure S3/Glacier settings
+   - Test connections
+   - Run sync (try dry-run first)
 
-1. Run the application:
-   ```bash
-   python main.py
-   ```
+## App Bundle Structure
 
-2. Configure your Dropbox and S3/Glacier settings in the GUI
+The self-contained app includes everything needed:
 
-3. Test with dry-run mode first to verify the sync operation
-
-4. Execute the actual sync when ready
+```
+Dropbox S3 Sync.app/
+├── Contents/
+│   ├── Info.plist                    # App metadata
+│   ├── MacOS/
+│   │   ├── dropbox-s3-sync           # Main PyInstaller executable
+│   │   └── dropbox-s3-sync-wrapper   # Launcher script
+│   └── Resources/
+│       ├── bin/
+│       │   └── rclone                # Bundled rclone binary
+│       ├── icon.png                  # App icon
+│       └── [Python runtime]          # All dependencies included
+```
 
 ## Configuration
 
@@ -69,21 +87,65 @@ The application stores configuration in `~/.dropbox-s3-sync/config.json`. You ca
 
 - Dropbox remote settings
 - S3 bucket and region
-- Glacier vault settings
+- Storage class options
 - Sync options (dry-run, delete destination, etc.)
+- Retry settings
 
-## Requirements
+## Building from Source
 
-See `requirements.txt` for Python dependencies.
+### Build Self-Contained App
+
+```bash
+# Build the complete, self-contained macOS app bundle
+./build.sh
+
+# This creates an app with:
+# - Python interpreter and all dependencies
+# - Bundled rclone binary  
+# - All application code and resources
+# - No external dependencies required
+```
+
+### Install to Applications
+
+```bash
+# Install the app to /Applications folder
+./install.sh
+
+# The installer will:
+# - Copy the app to Applications
+# - Set proper permissions
+# - Verify the installation
+# - Optionally launch the app
+```
+
+### Verify Installation
+
+```bash
+# Verify the app bundle is properly built
+./verify-app-bundle.sh
+```
+
+## Troubleshooting
+
+### Build Issues
+
+- **PyInstaller not found**: Run `pip3 install pyinstaller`
+- **rclone not found**: Install with `brew install rclone`
+- **Python version issues**: Ensure Python 3.8+ is installed
+
+### Runtime Issues
+
+- **App won't launch**: Check Console.app for error messages
+- **rclone commands fail**: Verify rclone configuration with `rclone config show`
+- **Permission errors**: Re-run the installer with `./install.sh`
+
+## Version History
+
+- **04.18**: Self-contained app bundle with PyInstaller, bundled rclone
+- **04.17**: Enhanced GUI with stop button and path validation
+- Previous versions: Basic functionality and GUI improvements
 
 ## License
 
-MIT License - see LICENSE file for details.
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch
-3. Make your changes
-4. Add tests if applicable
-5. Submit a pull request
+This project is provided as-is for personal use.
